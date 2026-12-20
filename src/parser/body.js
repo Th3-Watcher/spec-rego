@@ -46,6 +46,26 @@ function parseVarTerm(p) {
   return { kind: 'Var', name: tok.value, text: tok.text };
 }
 
+// Whether an `in` closes the `some` declaration's terms: one term right before it, or two around
+// a comma, read as the `some in` entry reads them (power 11, tighter than `in` itself binds).
+// The parser stands where it stood whatever the answer is, as parseIdentOperand's set() leaves it.
+function someInFollows(p, mark) {
+  let follows = false;
+  try {
+    p.parseTerm(11);
+    if (p.at('in')) {
+      follows = true;
+    } else if (p.accept(',')) {
+      p.parseTerm(11);
+      follows = p.at('in');
+    }
+  } catch (err) {
+    if (err?.code !== CODES.parse) throw err;
+  }
+  p.reset(mark);
+  return follows;
+}
+
 // Fallback literal forms (not / some / some-in / every) when their syntax leaf is a stub.
 function parseKeywordLiteral(p, start) {
   if (start.value === 'not') {
@@ -55,6 +75,23 @@ function parseKeywordLiteral(p, start) {
   }
   if (start.value === 'some') {
     p.next();
+    // Patterns as key and value (`some [a, b] in xs`, `some k, {"a": v} in obj`) are terms, not
+    // only variables, and the `some in` syntax entry's parser reads them itself; hand it the
+    // `some` token whenever variables alone cannot carry what follows: a first token that is
+    // no ident, or terms that an `in` (around a comma or not) close. The var-list reads
+    // everything else (`some x`, `some x, y`), and a failed handover falls back to it.
+    const someInFn = syntaxOf('literal', 'some in');
+    if (someInFn !== undefined) {
+      const mark = p.mark();
+      if (p.peek().type !== 'ident' || someInFollows(p, mark)) {
+        try {
+          return someInFn(p, start);
+        } catch (err) {
+          if (err?.code !== CODES.parse) throw err;
+          p.reset(mark);
+        }
+      }
+    }
     const first = parseVarTerm(p);
     if (p.accept('in')) {
       const domain = parseTermImpl(p, 0);
